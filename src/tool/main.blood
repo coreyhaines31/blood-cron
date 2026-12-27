@@ -1,5 +1,0 @@
-namespace cron.tool
-
-pub fn main() -> u8 {
-    0
-}
