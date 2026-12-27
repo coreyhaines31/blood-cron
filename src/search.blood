@@ -1,0 +1,165 @@
+namespace cron
+
+/// How many years [[cron.Schedule.next_after]] and [[cron.Schedule.previous_before]] look
+/// ahead or back. The Gregorian calendar repeats every 400 years, so a schedule with no run in
+/// this window, such as `0 0 30 2 *` (February 30), never runs. The search also stops at the
+/// years 1 and 9999.
+pub const SEARCH_YEARS: u64 = 400
+
+/// Whether a date matches the month, day-of-month and day-of-week fields. `weekday` is 0 for
+/// Sunday. When both day fields are restricted (neither starts with `*`), either may match.
+pub fn Schedule.day_matches(s: Schedule, month: u64, day: u64, weekday: u64) -> bool {
+    if !s.month.has(month) {
+        return false
+    }
+    let by_day = s.day_of_month.has(day)
+    let by_weekday = s.day_of_week.has(weekday)
+    if s.day_of_month.star || s.day_of_week.star {
+        by_day && by_weekday
+    } else {
+        by_day || by_weekday
+    }
+}
+
+/// Whether the schedule runs at `t`, to the second (a 5-field schedule runs at second 0).
+pub fn Schedule.matches(s: Schedule, t: Time) -> bool {
+    s.second.has(t.second) && s.minute.has(t.minute) && s.hour.has(t.hour) && s.day_matches(t.month, t.day, t.weekday())
+}
+
+/// The first time of day at or after `begin` (seconds since midnight) the time fields allow.
+priv fn Schedule.first_time_from(s: Schedule, begin: u64) -> Option<u64> {
+    let bh = begin / 3600
+    let bm = begin / 60 % 60
+    let bs = begin % 60
+    for h in bh..24 {
+        if s.hour.has(h) {
+            let m0 = if h == bh { bm } else { 0 }
+            for m in m0..60 {
+                if s.minute.has(m) {
+                    let s0 = if h == bh && m == bm { bs } else { 0 }
+                    for sec in s0..60 {
+                        if s.second.has(sec) {
+                            return .Some(h * 3600 + m * 60 + sec)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// The last time of day at or before `end` (seconds since midnight) the time fields allow.
+priv fn Schedule.last_time_until(s: Schedule, end: u64) -> Option<u64> {
+    let eh = end / 3600
+    let em = end / 60 % 60
+    let es = end % 60
+    let h = eh + 1
+    while h > 0 {
+        h -= 1
+        if s.hour.has(h) {
+            let m = if h == eh { em + 1 } else { 60 }
+            while m > 0 {
+                m -= 1
+                if s.minute.has(m) {
+                    let sec = if h == eh && m == em { es + 1 } else { 60 }
+                    while sec > 0 {
+                        sec -= 1
+                        if s.second.has(sec) {
+                            return .Some(h * 3600 + m * 60 + sec)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn at(days: i64, second_of_day: u64) -> Time {
+    let d = civil_from_days(days)
+    Time { year: d.year, month: d.month, day: d.day, hour: second_of_day / 3600, minute: second_of_day / 60 % 60, second: second_of_day % 60 }
+}
+
+/// The first run strictly after `t`, or `.None` when there is none within [[cron.SEARCH_YEARS]]
+/// (or before the end of year 9999).
+pub fn Schedule.next_after(s: Schedule, t: Time) -> Option<Time> {
+    let day = t.days()
+    let begin = t.second_of_day() + 1
+    if begin == 86400 {
+        day += 1
+        begin = 0
+    }
+    let last = days_from_civil(std.num.min(t.year + SEARCH_YEARS, MAX_YEAR), 12, 31)
+    while day <= last {
+        let d = civil_from_days(day)
+        if !s.month.has(d.month) {
+            // Skip to the first of the next month.
+            day = if d.month == 12 { days_from_civil(d.year + 1, 1, 1) } else { days_from_civil(d.year, d.month + 1, 1) }
+            begin = 0
+            continue
+        }
+        if s.day_matches(d.month, d.day, weekday_of_days(day)) {
+            if s.first_time_from(begin) is .Some(sod) {
+                return .Some(at(day, sod))
+            }
+        }
+        day += 1
+        begin = 0
+    }
+    .None
+}
+
+/// The last run strictly before `t`, or `.None` when there is none within
+/// [[cron.SEARCH_YEARS]] (or after the start of year 1).
+pub fn Schedule.previous_before(s: Schedule, t: Time) -> Option<Time> {
+    let day = t.days()
+    let sod = t.second_of_day()
+    let end: u64 = 86399
+    if sod == 0 {
+        day -= 1
+    } else {
+        end = sod - 1
+    }
+    let first_year = if t.year > SEARCH_YEARS + MIN_YEAR { t.year - SEARCH_YEARS } else { MIN_YEAR }
+    let first = days_from_civil(first_year, 1, 1)
+    while day >= first {
+        let d = civil_from_days(day)
+        if !s.month.has(d.month) {
+            // Skip to the last day of the previous month.
+            day = days_from_civil(d.year, d.month, 1) - 1
+            end = 86399
+            continue
+        }
+        if s.day_matches(d.month, d.day, weekday_of_days(day)) {
+            if s.last_time_until(end) is .Some(found) {
+                return .Some(at(day, found))
+            }
+        }
+        day -= 1
+        end = 86399
+    }
+    .None
+}
+
+/// Up to `count` runs strictly after `t`, earliest first. Fewer come back when the search
+/// window runs out; none for a schedule that never runs.
+pub fn Schedule.next_runs(s: Schedule, t: Time, count: u64) -> Vec<Time> {
+    let out: Vec<Time> = []
+    let from = t
+    while out.len() < count {
+        let .Some(n) = s.next_after(from) else {
+            break
+        }
+        out.push(n)
+        from = n
+    }
+    out
+}
+
+/// Whether the schedule ever runs. It does not when its days cannot exist, as in `0 0 30 2 *`
+/// or `0 0 31 4,6,9,11 *`.
+pub fn Schedule.is_possible(s: Schedule) -> bool {
+    // Any 400 consecutive years cover every date and weekday combination.
+    s.next_after(Time { year: 1999, month: 12, day: 31, hour: 23, minute: 59, second: 59 }).is_some()
+}
