@@ -1,0 +1,60 @@
+namespace cron
+
+priv fn said(input: str) -> str {
+    try {
+        cron.parse(input)?.describe()
+    } catch {
+        e => "error ${e.code()}",
+    }
+}
+
+test "fixed times and weekdays" {
+    assert said("0 9 * * MON") == "At 09:00 on Monday"
+    assert said("30 17 * * 1,3,5") == "At 17:30 on Monday, Wednesday and Friday"
+    assert said("0 9,17 * * *") == "At 09:00 and 17:00"
+    assert said("15 0 9 * * *") == "At 09:00:15"
+    assert said("0 22 * * 1-5") == "At 22:00, Monday through Friday"
+    assert said("0 9 * * 7") == "At 09:00 on Sunday"
+}
+
+test "shortcuts" {
+    assert said("@yearly") == "At 00:00 on January 1"
+    assert said("@monthly") == "At 00:00 on day 1 of the month"
+    assert said("@weekly") == "At 00:00 on Sunday"
+    assert said("@daily") == "At 00:00"
+    assert said("@midnight") == "At 00:00"
+    assert said("@hourly") == "Every hour"
+}
+
+test "repeating times" {
+    assert said("* * * * *") == "Every minute"
+    assert said("*/15 9-17 * * MON-FRI") == "Every 15 minutes, between 09:00 and 17:59, Monday through Friday"
+    assert said("5 * * * *") == "At 5 minutes past the hour"
+    assert said("1 */2 * * *") == "At 1 minute past the hour, every 2 hours"
+    assert said("0 */6 * * *") == "Every 6 hours"
+    assert said("*/10 9 * * *") == "Every 10 minutes, between 09:00 and 09:59"
+    assert said("30 9-17 * * *") == "At 30 minutes past the hour, between 09:00 and 17:59"
+    assert said("0-10 * * * *") == "Every minute from 0 through 10"
+    assert said("0,30 8,12 * * *") == "At minutes 0 and 30, during hours 08 and 12"
+    assert said("*/20 * * * * *") == "Every 20 seconds"
+    assert said("10 * * * * *") == "At 10 seconds past the minute"
+    assert said("0,30 */5 * * * *") == "At seconds 0 and 30, every 5 minutes"
+}
+
+test "days of the month and months" {
+    assert said("0 0 1,15 * *") == "At 00:00 on days 1 and 15 of the month"
+    assert said("0 0 1-7 * *") == "At 00:00 on days 1 through 7 of the month"
+    assert said("0 0 */2 * *") == "At 00:00 on every 2nd day of the month"
+    assert said("0 0 1 */3 *") == "At 00:00 on day 1 of the month in every 3rd month"
+    assert said("0 12 * JAN-MAR *") == "At 12:00, January through March"
+    assert said("0 12 * 1,7 SAT,SUN") == "At 12:00 on Saturday and Sunday in January and July"
+}
+
+test "both day fields restricted read as either" {
+    assert said("0 0 13 * FRI") == "At 00:00 on day 13 of the month or on Friday"
+    assert said("0 0 */2 * MON") == "At 00:00 on every 2nd day of the month if it is Monday"
+}
+
+test "impossible dates say they never run" {
+    assert said("0 0 30 2 *") == "At 00:00 on February 30 (never runs: no such date)"
+}

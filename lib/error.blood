@@ -1,0 +1,45 @@
+namespace cron
+
+/// Why an expression or a time could not be read.
+pub enum Error {
+    /// The expression is empty or only spaces.
+    Empty
+    /// The expression does not have 5 fields (or 6 with seconds).
+    FieldCount { input: str, count: u64 }
+    /// The expression starts with `@` but names no supported shortcut.
+    UnknownShortcut { input: str, reason: str }
+    /// One field could not be read. `field` names it, such as `"hour"`.
+    BadField { field: str, value: str, reason: str }
+    /// A time such as `--from` could not be read.
+    BadTime { input: str, reason: str }
+}
+
+/// A short, stable identifier for the error, used in JSON output.
+pub fn Error.code(e: Error) -> str {
+    match e {
+        .Empty => "empty",
+        .FieldCount { .. } => "field_count",
+        .UnknownShortcut { .. } => "unknown_shortcut",
+        .BadField { .. } => "bad_field",
+        .BadTime { .. } => "bad_time",
+    }
+}
+
+/// The field the error is about, such as `"day of week"`, or `""` when it is not about one field.
+pub fn Error.field(e: Error) -> str {
+    match e {
+        .BadField { field, .. } => field.clone(),
+        _ => "",
+    }
+}
+
+/// A one-line message for people.
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Empty => "empty expression: give 5 fields (minute hour day-of-month month day-of-week) or a shortcut such as @daily",
+        .FieldCount { input, count } => "\"$input\" has $count field${if count == 1 { "" } else { "s" }}; expected 5 (minute hour day-of-month month day-of-week) or 6 with seconds first",
+        .UnknownShortcut { input, reason } => "unknown shortcut \"$input\": $reason",
+        .BadField { field, value, reason } => "bad $field field \"$value\": $reason",
+        .BadTime { input, reason } => "bad time \"$input\": $reason",
+    }
+}

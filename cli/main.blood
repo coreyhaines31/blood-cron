@@ -1,0 +1,251 @@
+namespace cron.tool
+
+/// List the next run times of an expression.
+@derive(cli.Command)
+pub struct NextArgs {
+    @cli.Command(positional: true, help: "A cron expression such as \"*/15 9-17 * * MON-FRI\" or \"@daily\"", value_name: "EXPR")
+    expr: str,
+    @cli.Command(help: "Start time, YYYY-MM-DDTHH:MM[:SS] in UTC or local wall time (default: now, UTC)", value_name: "TIME")
+    from: Option<str>,
+    @cli.Command(help: "How many run times to list (1 to 1000)", default: "5")
+    count: u64,
+    @cli.Command(help: "Print JSON instead of text")
+    json: bool,
+}
+
+/// List the run times before a time, latest first.
+@derive(cli.Command)
+pub struct PrevArgs {
+    @cli.Command(positional: true, help: "A cron expression", value_name: "EXPR")
+    expr: str,
+    @cli.Command(help: "List runs before this time, YYYY-MM-DDTHH:MM[:SS] (default: now, UTC)", value_name: "TIME")
+    from: Option<str>,
+    @cli.Command(help: "How many run times to list (1 to 1000)", default: "1")
+    count: u64,
+    @cli.Command(help: "Print JSON instead of text")
+    json: bool,
+}
+
+/// Check an expression and show what it expands to.
+@derive(cli.Command)
+pub struct ValidateArgs {
+    @cli.Command(positional: true, help: "A cron expression", value_name: "EXPR")
+    expr: str,
+    @cli.Command(help: "Print JSON instead of text")
+    json: bool,
+}
+
+/// Describe an expression in plain English.
+@derive(cli.Command)
+pub struct DescribeArgs {
+    @cli.Command(positional: true, help: "A cron expression", value_name: "EXPR")
+    expr: str,
+    @cli.Command(help: "Print JSON instead of text")
+    json: bool,
+}
+
+/// Parse cron expressions, list their run times and describe them. Never runs anything.
+@derive(cli.Command)
+@cli.Command(
+    name: "cron",
+    version: "0.1.0",
+    after_help: "Expressions: 5 fields (minute hour day-of-month month day-of-week), 6 fields with seconds first,\nor @yearly, @annually, @monthly, @weekly, @daily, @midnight, @hourly. When both day fields are\nrestricted, a day matches if either matches (Vixie cron). Times have no zone: UTC or local wall time.\n\nExamples:\n  cron next \"*/15 9-17 * * MON-FRI\" --from 2026-12-26T08:00:00 --count 5\n  cron prev \"0 0 1 * *\" --from 2026-12-26T08:00:00\n  cron validate \"0 0 1 * *\"\n  cron describe \"@daily\" --json\n\nExit status: 0 on success, 1 for an invalid expression or time or when no run is found,\n2 for a usage error.",
+)
+pub enum Cmd {
+    /// List the next run times of an expression.
+    Next(NextArgs),
+    /// List the run times before a time, latest first.
+    Prev(PrevArgs),
+    /// Check an expression and show what it expands to.
+    Validate(ValidateArgs),
+    /// Describe an expression in plain English.
+    Describe(DescribeArgs),
+}
+
+/// What a run printed and how it ends.
+pub struct Outcome {
+    pub stdout: str
+    pub stderr: str
+    pub code: u8
+}
+
+@derive(std.Json)
+priv struct ErrorBody {
+    code: str
+    field: str
+    message: str
+    input: str
+}
+
+@derive(std.Json)
+priv struct ErrorOut {
+    error: ErrorBody
+}
+
+@derive(std.Json)
+priv struct InvalidOut {
+    valid: bool
+    error: ErrorBody
+}
+
+@derive(std.Json)
+priv struct RunsOut {
+    expression: str
+    fields: str
+    from: str
+    runs: Vec<str>
+}
+
+@derive(std.Json)
+priv struct ValidOut {
+    valid: bool
+    expression: str
+    fields: str
+    has_seconds: bool
+    possible: bool
+    description: str
+}
+
+@derive(std.Json)
+priv struct DescribeOut {
+    expression: str
+    fields: str
+    description: str
+}
+
+/// The most run times one command lists.
+const MAX_COUNT: u64 = 1000
+
+priv fn ok(stdout: str) -> Outcome {
+    Outcome { stdout: stdout.clone(), stderr: "", code: 0 }
+}
+
+priv fn usage(message: str) -> Outcome {
+    Outcome { stdout: "", stderr: "error: $message\n\nFor more information, try '--help'.\n", code: 2 }
+}
+
+priv fn failure(b: ErrorBody, json: bool) -> Outcome {
+    if json {
+        Outcome { stdout: "${std.json.encode(ErrorOut { error: b.clone() })}\n", stderr: "", code: 1 }
+    } else {
+        Outcome { stdout: "", stderr: "error: ${b.message}\n", code: 1 }
+    }
+}
+
+priv fn input_error(e: cron.Error, input: str, json: bool) -> Outcome {
+    failure(ErrorBody { code: e.code(), field: e.field(), message: e.message(), input: input.clone() }, json)
+}
+
+/// Runs a parsed command without touching the terminal or the clock; `now` stands in for an
+/// omitted `--from`.
+pub fn run(c: Cmd, now: cron.Time) -> Outcome {
+    match c {
+        .Next(a) => runs(a.expr, a.from, a.count, a.json, now, true),
+        .Prev(a) => runs(a.expr, a.from, a.count, a.json, now, false),
+        .Validate(a) => validate(a.expr, a.json),
+        .Describe(a) => describe(a.expr, a.json),
+    }
+}
+
+priv fn runs(expr: str, from: Option<str>, count: u64, json: bool, now: cron.Time, forward: bool) -> Outcome {
+    if count == 0 || count > MAX_COUNT {
+        return usage("--count must be from 1 to $MAX_COUNT")
+    }
+    let s = try {
+        cron.parse(expr)?
+    } catch {
+        e => return input_error(e, expr, json),
+    }
+    let start = now
+    if from is .Some(text) {
+        start = try {
+            cron.parse_time(text)?
+        } catch {
+            e => return input_error(e, text, json),
+        }
+    }
+    let found: Vec<str> = []
+    if forward {
+        for t in s.next_runs(start, count) {
+            found.push(t.format())
+        }
+    } else {
+        let at = start
+        while found.len() < count {
+            let .Some(p) = s.previous_before(at) else {
+                break
+            }
+            found.push(p.format())
+            at = p
+        }
+    }
+    if found.is_empty() {
+        let direction = if forward { "after" } else { "before" }
+        let message = "\"$expr\" has no run within ${cron.SEARCH_YEARS} years $direction ${start.format()}"
+        return failure(ErrorBody { code: "no_runs", field: "", message, input: expr.clone() }, json)
+    }
+    if json {
+        return ok("${std.json.encode(RunsOut { expression: s.source.clone(), fields: s.fields.clone(), from: start.format(), runs: found })}\n")
+    }
+    ok("${std.text.join(found, "\n")}\n")
+}
+
+priv fn validate(expr: str, json: bool) -> Outcome {
+    let s = try {
+        cron.parse(expr)?
+    } catch {
+        e => {
+            if json {
+                let out = InvalidOut { valid: false, error: ErrorBody { code: e.code(), field: e.field(), message: e.message(), input: expr.clone() } }
+                return Outcome { stdout: "${std.json.encode(out)}\n", stderr: "", code: 1 }
+            }
+            return input_error(e, expr, json)
+        },
+    }
+    let possible = s.is_possible()
+    if json {
+        let out = ValidOut {
+            valid: true, expression: s.source.clone(), fields: s.fields.clone(), has_seconds: s.has_seconds,
+            possible, description: s.describe(),
+        }
+        return ok("${std.json.encode(out)}\n")
+    }
+    let note = if possible { "" } else { "\nnote: it never runs, since no date matches" }
+    ok("valid: ${s.fields}\n${s.describe()}$note\n")
+}
+
+priv fn describe(expr: str, json: bool) -> Outcome {
+    let s = try {
+        cron.parse(expr)?
+    } catch {
+        e => return input_error(e, expr, json),
+    }
+    if json {
+        return ok("${std.json.encode(DescribeOut { expression: s.source.clone(), fields: s.fields.clone(), description: s.describe() })}\n")
+    }
+    ok("${s.describe()}\n")
+}
+
+/// The current UTC time from the system clock.
+priv fn now() -> cron.Time needs { std.sys.Clock } {
+    let seconds = std.time.wall_ns() / 1000000000
+    cron.Time.from_unix(seconds) ?? cron.Time { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0 }
+}
+
+/// The program entry: parse the command line, run, print, and exit with the run's status.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    try {
+        let c = cli.parse<Cmd>(std.os.args())?
+        let o = run(c, now())
+        if !o.stdout.is_empty() {
+            std.sys.Stdio.write_out(o.stdout)?
+        }
+        if !o.stderr.is_empty() {
+            std.sys.Stdio.eprintln(o.stderr.trim_end())
+        }
+        o.code
+    } catch {
+        std.sys.IoError { .. } => 1,
+        u => cli.report(u),
+    }
+}
