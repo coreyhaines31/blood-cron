@@ -1,0 +1,152 @@
+namespace cron
+
+/// The values field `index` allows (0 seconds ... 5 day of week), comma-separated, or the error code.
+priv fn values(input: str, index: u64) -> str {
+    try {
+        let s = cron.parse(input)?
+        let f = match index {
+            0 => s.second.values(),
+            1 => s.minute.values(),
+            2 => s.hour.values(),
+            3 => s.day_of_month.values(),
+            4 => s.month.values(),
+            _ => s.day_of_week.values(),
+        }
+        let shown: Vec<str> = []
+        for v in f {
+            shown.push("$v")
+        }
+        std.text.join(shown, ",")
+    } catch {
+        e => "error ${e.code()}",
+    }
+}
+
+/// The error as `code/field: message`, or `"ok"`.
+priv fn refusal(input: str) -> str {
+    try {
+        cron.parse(input)?
+        "ok"
+    } catch {
+        e => "${e.code()}/${e.field()}: ${e.message()}",
+    }
+}
+
+priv fn expanded(input: str) -> str {
+    try {
+        cron.parse(input)?.fields
+    } catch {
+        e => "error ${e.code()}",
+    }
+}
+
+test "steps" {
+    assert values("*/15 * * * *", 1) == "0,15,30,45"
+    assert values("1-10/2 * * * *", 1) == "1,3,5,7,9"
+    assert values("5/20 * * * *", 1) == "5,25,45"
+    assert values("0 */7 * * *", 2) == "0,7,14,21"
+    assert values("0 0 */10 * *", 3) == "1,11,21,31"
+    assert values("0 0 * */4 *", 4) == "1,5,9"
+    assert values("0 0 * * */2", 5) == "0,2,4,6"
+    assert values("*/60 * * * *", 1) == "0"
+}
+
+test "ranges and lists" {
+    assert values("1,2,3 * * * *", 1) == "1,2,3"
+    assert values("1-3,10-12 * * * *", 1) == "1,2,3,10,11,12"
+    assert values("0 22,2,9-10 * * *", 2) == "2,9,10,22"
+    assert values("0 0 15,1 * *", 3) == "1,15"
+    assert values("59 23 31 12 *", 1) == "59"
+    assert values("0 0 1-3,2-4 * *", 3) == "1,2,3,4"
+}
+
+test "month and day names, any case, and 7 as Sunday" {
+    assert values("0 0 1 JAN-MAR *", 4) == "1,2,3"
+    assert values("0 0 1 jan,Jul,DEC *", 4) == "1,7,12"
+    assert values("0 9 * * MON-FRI", 5) == "1,2,3,4,5"
+    assert values("0 9 * * sun", 5) == "0"
+    assert values("0 9 * * 7", 5) == "0"
+    assert values("0 9 * * 5-7", 5) == "0,5,6"
+    assert values("0 9 * * SAT,SUN", 5) == "0,6"
+    assert values("0 9 * * 1-7", 5) == "0,1,2,3,4,5,6"
+    assert values("0 0 1 FEB-4 *", 4) == "2,3,4"
+}
+
+test "shortcuts expand to five fields" {
+    assert expanded("@yearly") == "0 0 1 1 *"
+    assert expanded("@annually") == "0 0 1 1 *"
+    assert expanded("@monthly") == "0 0 1 * *"
+    assert expanded("@weekly") == "0 0 * * 0"
+    assert expanded("@daily") == "0 0 * * *"
+    assert expanded("@MIDNIGHT") == "0 0 * * *"
+    assert expanded(" @hourly ") == "0 * * * *"
+    let s = cron.parse("@daily")?
+    assert s.source == "@daily"
+    assert !s.has_seconds
+}
+
+test "six fields put seconds first" {
+    let s = cron.parse("30 */20 * * * *")?
+    assert s.has_seconds
+    assert values("30 */20 * * * *", 0) == "30"
+    assert values("30 */20 * * * *", 1) == "0,20,40"
+    assert values("*/20 * * * *", 0) == "0"
+    assert !cron.parse("*/20 * * * *")?.has_seconds
+}
+
+test "extra spaces and tabs separate fields" {
+    assert expanded("  0  9 * *\tMON ") == "0 9 * * MON"
+}
+
+test "a field starting with * counts as unrestricted" {
+    let s = cron.parse("0 0 */2 * MON")?
+    assert s.day_of_month.star
+    assert !s.day_of_week.star
+    assert !cron.parse("0 0 1-31 * *")?.day_of_month.star
+}
+
+test "wrong field counts and shortcuts are refused" {
+    assert refusal("") == "empty/: empty expression: give 5 fields (minute hour day-of-month month day-of-week) or a shortcut such as @daily"
+    assert refusal("   ") == refusal("")
+    assert refusal("* * * *").starts_with("field_count/: \"* * * *\" has 4 fields; expected 5")
+    assert refusal("* * * * * * *").starts_with("field_count/: \"* * * * * * *\" has 7 fields")
+    assert refusal("*").starts_with("field_count/: \"*\" has 1 field;")
+    assert refusal("@reboot") == "unknown_shortcut/: unknown shortcut \"@reboot\": @reboot runs at startup and has no run times"
+    assert refusal("@often").starts_with("unknown_shortcut/: unknown shortcut \"@often\": use @yearly")
+}
+
+test "out-of-range values name the field" {
+    assert refusal("60 * * * *") == "bad_field/minute: bad minute field \"60\": 60 is out of range 0-59"
+    assert refusal("* 24 * * *") == "bad_field/hour: bad hour field \"24\": 24 is out of range 0-23"
+    assert refusal("* * 0 * *") == "bad_field/day of month: bad day of month field \"0\": 0 is out of range 1-31"
+    assert refusal("* * 32 * *") == "bad_field/day of month: bad day of month field \"32\": 32 is out of range 1-31"
+    assert refusal("* * * 13 *") == "bad_field/month: bad month field \"13\": 13 is out of range 1-12"
+    assert refusal("* * * 0 *") == "bad_field/month: bad month field \"0\": 0 is out of range 1-12"
+    assert refusal("* * * * 8") == "bad_field/day of week: bad day of week field \"8\": 8 is out of range 0-7"
+    assert refusal("60 * * * * *") == "bad_field/second: bad second field \"60\": 60 is out of range 0-59"
+    assert refusal("1,2,99999999999999999999 * * * *") == "bad_field/minute: bad minute field \"1,2,99999999999999999999\": 99999999999999999999 is out of range 0-59"
+}
+
+test "malformed values, ranges and steps are refused" {
+    assert refusal("* * * FOO *") == "bad_field/month: bad month field \"FOO\": \"FOO\" is not a number from 1 to 12 or a name JAN-DEC"
+    assert refusal("* * * * MONDAY") == "bad_field/day of week: bad day of week field \"MONDAY\": \"MONDAY\" is not a number from 0 to 7 or a name SUN-SAT"
+    assert refusal("a * * * *") == "bad_field/minute: bad minute field \"a\": \"a\" is not a number from 0 to 59"
+    assert refusal("* * MON * *") == "bad_field/day of month: bad day of month field \"MON\": \"MON\" is not a number from 1 to 31"
+    assert refusal("* * * * MON-SUN") == "bad_field/day of week: bad day of week field \"MON-SUN\": the range MON-SUN ends before it starts"
+    assert refusal("30-10 * * * *") == "bad_field/minute: bad minute field \"30-10\": the range 30-10 ends before it starts"
+    assert refusal("*/0 * * * *") == "bad_field/minute: bad minute field \"*/0\": a step of 0 is not allowed"
+    assert refusal("*/61 * * * *") == "bad_field/minute: bad minute field \"*/61\": the step 61 is larger than the field's 60 values"
+    assert refusal("* */x * * *") == "bad_field/hour: bad hour field \"*/x\": the step after / must be a whole number"
+    assert refusal("* * * * 1/2/3") == "bad_field/day of week: bad day of week field \"1/2/3\": \"1/2/3\" has more than one /"
+    assert refusal("1-2-3 * * * *") == "bad_field/minute: bad minute field \"1-2-3\": \"1-2-3\" has more than one -"
+    assert refusal("1,,2 * * * *") == "bad_field/minute: bad minute field \"1,,2\": a list item is empty"
+    assert refusal("1, * * * *") == "bad_field/minute: bad minute field \"1,\": a list item is empty"
+    assert refusal("5- * * * *") == "bad_field/minute: bad minute field \"5-\": a value is missing"
+    assert refusal("-5 * * * *") == "bad_field/minute: bad minute field \"-5\": a value is missing"
+    assert refusal("* * L * *") == "bad_field/day of month: bad day of month field \"L\": L, W, # and ? are not supported in v1"
+    assert refusal("* * 15W * *") == "bad_field/day of month: bad day of month field \"15W\": L, W, # and ? are not supported in v1"
+    assert refusal("* * * * 5#3") == "bad_field/day of week: bad day of week field \"5#3\": L, W, # and ? are not supported in v1"
+    assert refusal("* * ? * MON") == "bad_field/day of month: bad day of month field \"?\": L, W, # and ? are not supported in v1"
+    assert !cron.is_valid("61 * * * *")
+    assert cron.is_valid("0 0 30 2 *")
+}

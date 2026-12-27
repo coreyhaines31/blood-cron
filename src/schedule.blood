@@ -1,0 +1,87 @@
+namespace cron
+
+/// A parsed cron expression. `source` is the expression as given (trimmed) and `fields` the
+/// fields it stands for, with shortcuts expanded and single spaces, such as `"0 0 * * *"` for
+/// `@daily`. A 5-field expression has `has_seconds == false` and a `second` field of `0`.
+///
+/// Days follow Vixie cron: when both `day_of_month` and `day_of_week` are restricted, a day
+/// matches if either one matches. A field counts as unrestricted when its text starts with `*`
+/// (so `*/2` in day of month still means "and"), as in Vixie cron.
+@derive(Eq, Show)
+pub struct Schedule {
+    pub source: str
+    pub fields: str
+    pub has_seconds: bool
+    pub second: Field
+    pub minute: Field
+    pub hour: Field
+    pub day_of_month: Field
+    pub month: Field
+    pub day_of_week: Field
+}
+
+/// The fields a shortcut stands for, or `""` when `name` is not a shortcut.
+pub fn shortcut(name: str) -> str {
+    let n = name.trim()
+    let table = [
+        ["@yearly", "0 0 1 1 *"],
+        ["@annually", "0 0 1 1 *"],
+        ["@monthly", "0 0 1 * *"],
+        ["@weekly", "0 0 * * 0"],
+        ["@daily", "0 0 * * *"],
+        ["@midnight", "0 0 * * *"],
+        ["@hourly", "0 * * * *"],
+    ]
+    for row in table {
+        if same_ignoring_case(n, row[0]) {
+            return row[1].clone()
+        }
+    }
+    ""
+}
+
+/// Parses a cron expression: 5 fields (minute, hour, day of month, month, day of week), 6
+/// fields with seconds first, or a shortcut such as `@daily`. Fields take `*`, numbers, lists
+/// (`1,2,3`), ranges (`1-5`), steps (`*/15`, `1-10/2`, `5/15`), month names `JAN`-`DEC` and day
+/// names `SUN`-`SAT` (any case). Day of week takes 0-7, where both 0 and 7 are Sunday.
+pub fn parse(input: str) -> Schedule fails { Error } {
+    let source = input.replace("\t", " ").trim()
+    if source.is_empty() {
+        fail Error.Empty
+    }
+    let text = source.clone()
+    if source.starts_with("@") {
+        text = shortcut(source)
+        if text.is_empty() {
+            let reason = if same_ignoring_case(source, "@reboot") {
+                "@reboot runs at startup and has no run times"
+            } else {
+                "use @yearly, @annually, @monthly, @weekly, @daily, @midnight or @hourly"
+            }
+            fail Error.UnknownShortcut { input: source.clone(), reason }
+        }
+    }
+    let words: Vec<str> = []
+    for w in text.split(" ") {
+        if !w.is_empty() {
+            words.push(w.clone())
+        }
+    }
+    if words.len() != 5 && words.len() != 6 {
+        fail Error.FieldCount { input: source.clone(), count: words.len() }
+    }
+    let has_seconds = words.len() == 6
+    let at: u64 = if has_seconds { 1 } else { 0 }
+    let second = if has_seconds { parse_field(0, words[0])? } else { parse_field(0, "0")? }
+    let minute = parse_field(1, words[at])?
+    let hour = parse_field(2, words[at + 1])?
+    let day_of_month = parse_field(3, words[at + 2])?
+    let month = parse_field(4, words[at + 3])?
+    let day_of_week = parse_field(5, words[at + 4])?
+    Schedule { source, fields: std.text.join(words, " "), has_seconds, second, minute, hour, day_of_month, month, day_of_week }
+}
+
+/// Parses `input` and reports only whether it is a valid expression.
+pub fn is_valid(input: str) -> bool {
+    (try parse(input)).is_ok()
+}

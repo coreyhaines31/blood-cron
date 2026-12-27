@@ -1,0 +1,196 @@
+namespace cron
+
+/// One comma-separated piece of a field: the values `first`, `first + step`, ... up to `last`.
+/// A single value has `first == last`. `star` is set when the piece was `*` or `*/n`. In the
+/// day-of-week field the values are as written, so 7 (Sunday) stays 7 here.
+@derive(Copy, Eq, Show)
+pub struct Part {
+    pub first: u64
+    pub last: u64
+    pub step: u64
+    pub star: bool
+}
+
+/// One parsed field. `mask` has bit `v` set for every value `v` the field allows (day of week
+/// folds 7 into 0). `star` is set when the text starts with `*`; see [[cron.Schedule]] for how
+/// that changes the day-of-month and day-of-week rule.
+@derive(Eq, Show)
+pub struct Field {
+    pub text: str
+    pub mask: u64
+    pub parts: Vec<Part>
+    pub star: bool
+}
+
+/// Whether the field allows `value`.
+pub fn Field.has(f: Field, value: u64) -> bool {
+    value < 64 && (f.mask & (1 << value)) != 0
+}
+
+/// The allowed values in ascending order.
+pub fn Field.values(f: Field) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for v in 0..64 {
+        if f.has(v) {
+            out.push(v)
+        }
+    }
+    out
+}
+
+/// What a field accepts: its name for messages, the value range, the range `*` covers, and the
+/// three-letter names (index 0 is `name_base`).
+priv struct Kind {
+    name: str
+    min: u64
+    max: u64
+    star_last: u64
+    names: Vec<str>
+    name_base: u64
+}
+
+priv fn kind(index: u64) -> Kind {
+    match index {
+        0 => Kind { name: "second", min: 0, max: 59, star_last: 59, names: [], name_base: 0 },
+        1 => Kind { name: "minute", min: 0, max: 59, star_last: 59, names: [], name_base: 0 },
+        2 => Kind { name: "hour", min: 0, max: 23, star_last: 23, names: [], name_base: 0 },
+        3 => Kind { name: "day of month", min: 1, max: 31, star_last: 31, names: [], name_base: 0 },
+        4 => Kind {
+            name: "month", min: 1, max: 12, star_last: 12,
+            names: ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"],
+            name_base: 1,
+        },
+        _ => Kind {
+            name: "day of week", min: 0, max: 7, star_last: 6,
+            names: ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"],
+            name_base: 0,
+        },
+    }
+}
+
+priv fn upper_ascii(c: u8) -> u8 {
+    if c >= 'a' && c <= 'z' { c - 32 } else { c }
+}
+
+priv fn same_ignoring_case(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if upper_ascii(a.byte(i)) != upper_ascii(b.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn all_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for i in 0..s.len() {
+        if s.byte(i) < '0' || s.byte(i) > '9' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn bad(k: Kind, text: str, reason: str) -> Error {
+    Error.BadField { field: k.name.clone(), value: text.clone(), reason: reason.clone() }
+}
+
+/// Reads one value: a number in the field's range, or a month or day name where allowed.
+priv fn value(k: Kind, text: str, token: str) -> u64 fails { Error } {
+    if token.is_empty() {
+        fail bad(k, text, "a value is missing")
+    }
+    if all_digits(token) {
+        if token.len() > 4 {
+            fail bad(k, text, "$token is out of range ${k.min}-${k.max}")
+        }
+        let n = std.num.parse_u64(token) ?? std.u64.MAX
+        if n < k.min || n > k.max {
+            fail bad(k, text, "$n is out of range ${k.min}-${k.max}")
+        }
+        return n
+    }
+    for i in 0..k.names.len() {
+        if same_ignoring_case(token, k.names[i]) {
+            return i + k.name_base
+        }
+    }
+    if token.contains("L") || token.contains("W") || token.contains("#") || token.contains("?") {
+        fail bad(k, text, "L, W, # and ? are not supported in v1")
+    }
+    if k.names.is_empty() {
+        fail bad(k, text, "\"$token\" is not a number from ${k.min} to ${k.max}")
+    }
+    fail bad(k, text, "\"$token\" is not a number from ${k.min} to ${k.max} or a name ${k.names[0]}-${k.names[k.names.len() - 1]}")
+}
+
+/// Reads one comma-separated piece: `*`, `N`, `A-B`, each optionally followed by `/STEP`.
+priv fn part(k: Kind, text: str, item: str) -> Part fails { Error } {
+    if item.is_empty() {
+        fail bad(k, text, "a list item is empty")
+    }
+    let pieces = item.split("/")
+    if pieces.len() > 2 {
+        fail bad(k, text, "\"$item\" has more than one /")
+    }
+    let base = pieces[0].clone()
+    let step: u64 = 1
+    let stepped = pieces.len() == 2
+    if stepped {
+        let s = pieces[1].clone()
+        if !all_digits(s) {
+            fail bad(k, text, "the step after / must be a whole number")
+        }
+        let span = k.star_last - k.min + 1
+        step = if s.len() > 4 { span + 1 } else { std.num.parse_u64(s) ?? span + 1 }
+        if step == 0 {
+            fail bad(k, text, "a step of 0 is not allowed")
+        }
+        if step > span {
+            fail bad(k, text, "the step $step is larger than the field's $span values")
+        }
+    }
+    if base == "*" {
+        return Part { first: k.min, last: k.star_last, step, star: true }
+    }
+    let bounds = base.split("-")
+    if bounds.len() > 2 {
+        fail bad(k, text, "\"$base\" has more than one -")
+    }
+    let first = value(k, text, bounds[0])?
+    if bounds.len() == 2 {
+        let last = value(k, text, bounds[1])?
+        if last < first {
+            fail bad(k, text, "the range $base ends before it starts")
+        }
+        return Part { first, last, step, star: false }
+    }
+    // `N/STEP` runs from N to the end of the field.
+    let last = if stepped { std.num.max(first, k.star_last) } else { first }
+    Part { first, last, step, star: false }
+}
+
+/// Parses field number `index` (0 seconds, 1 minute, 2 hour, 3 day of month, 4 month,
+/// 5 day of week) from `text`.
+pub fn parse_field(index: u64, text: str) -> Field fails { Error } {
+    let k = kind(index)
+    let parts: Vec<Part> = []
+    let mask: u64 = 0
+    for item in text.split(",") {
+        let p = part(k, text, item)?
+        let v = p.first
+        while v <= p.last {
+            // Day of week 7 is Sunday, the same as 0.
+            let bit = if index == 5 && v == 7 { 0 } else { v }
+            mask = mask | (1 << bit)
+            v += p.step
+        }
+        parts.push(p)
+    }
+    Field { text: text.clone(), mask, parts, star: text.starts_with("*") }
+}
