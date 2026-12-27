@@ -1,0 +1,71 @@
+namespace cron
+
+priv fn read(input: str) -> str {
+    try {
+        cron.parse_time(input)?.format()
+    } catch {
+        e => "error ${e.code()}",
+    }
+}
+
+test "leap years follow the Gregorian rules" {
+    assert cron.is_leap_year(2024)
+    assert cron.is_leap_year(2000)
+    assert !cron.is_leap_year(1900)
+    assert !cron.is_leap_year(2100)
+    assert !cron.is_leap_year(2026)
+    assert cron.days_in_month(2024, 2) == 29
+    assert cron.days_in_month(2100, 2) == 28
+    assert cron.days_in_month(2026, 4) == 30
+    assert cron.days_in_month(2026, 12) == 31
+}
+
+test "civil day numbers round-trip and know the weekday" {
+    assert cron.days_from_civil(1970, 1, 1) == 0
+    assert cron.days_from_civil(2000, 3, 1) == 11017
+    assert cron.days_from_civil(1969, 12, 31) == -1
+    assert cron.civil_from_days(11017).format() == "2000-03-01T00:00:00"
+    assert cron.civil_from_days(-719162).format() == "0001-01-01T00:00:00"
+    assert cron.civil_from_days(cron.days_from_civil(9999, 12, 31)).format() == "9999-12-31T00:00:00"
+    // 2026-12-26 is a Saturday, 2024-02-29 a Thursday, 0001-01-01 a Monday.
+    assert cron.parse_time("2026-12-26")?.weekday() == 6
+    assert cron.parse_time("2024-02-29")?.weekday() == 4
+    assert cron.parse_time("0001-01-01")?.weekday() == 1
+    for d in 0..1600 {
+        let day: i64 = (d.to_i64() - 800) * 97
+        assert cron.civil_from_days(day).days() == day
+    }
+}
+
+test "reads ISO times without offsets" {
+    assert read("2026-12-26T08:00:00") == "2026-12-26T08:00:00"
+    assert read("2026-12-26T08:00") == "2026-12-26T08:00:00"
+    assert read("2026-12-26 08:05:09") == "2026-12-26T08:05:09"
+    assert read("2026-12-26") == "2026-12-26T00:00:00"
+    assert read("2026-12-26T23:59:59Z") == "2026-12-26T23:59:59"
+    assert read(" 2024-02-29T12:00 ") == "2024-02-29T12:00:00"
+}
+
+test "refuses malformed and impossible times" {
+    assert read("") == "error bad_time"
+    assert read("2026-13-01") == "error bad_time"
+    assert read("2026-02-29") == "error bad_time"
+    assert read("2026-04-31") == "error bad_time"
+    assert read("2026-12-26T24:00") == "error bad_time"
+    assert read("2026-12-26T12:60") == "error bad_time"
+    assert read("2026-12-26T12:00:00+02:00") == "error bad_time"
+    assert read("2026-12-26T12:00:00.5") == "error bad_time"
+    assert read("2026/12/26") == "error bad_time"
+    assert read("26-12-2026") == "error bad_time"
+    assert read("0000-01-01") == "error bad_time"
+    assert read("2026-12-26T8:00") == "error bad_time"
+}
+
+test "unix seconds convert both ways as UTC" {
+    let t = cron.parse_time("2026-12-26T08:00:00")?
+    assert t.to_unix() == 1798272000
+    assert cron.Time.from_unix(1798272000)?.format() == "2026-12-26T08:00:00"
+    assert cron.Time.from_unix(-1)?.format() == "1969-12-31T23:59:59"
+    assert cron.Time.from_unix(0)?.format() == "1970-01-01T00:00:00"
+    assert (try cron.Time.from_unix(253402300800)).is_err()
+}
