@@ -1,0 +1,6 @@
+Package {
+    name: "cron"
+    version: "0.1.0"
+    entry: "cron.tool.main"
+    toolchain: "0.0.24"
+}
