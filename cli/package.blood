@@ -1,0 +1,6 @@
+Package {
+    name: "cron.tool"
+    version: "0.1.0"
+    entry: "cron.tool.main"
+    deps: [Dep { name: "cron" }]
+}

@@ -1,0 +1,93 @@
+namespace cron.tool
+
+priv fn cron_cli(args: Vec<str>) -> cron.tool.Outcome fails { cli.Usage, cron.Error } {
+    let now = cron.parse_time("2026-12-26T08:00:00")?
+    cron.tool.run(cli.parse<cron.tool.Cmd>(args)?, now)
+}
+
+test "next lists run times one per line" {
+    let o = cron_cli(["next", "*/15 9-17 * * MON-FRI", "--from", "2026-12-26T08:00:00", "--count", "5"])?
+    assert o.code == 0
+    assert o.stdout == "2026-12-28T09:00:00\n2026-12-28T09:15:00\n2026-12-28T09:30:00\n2026-12-28T09:45:00\n2026-12-28T10:00:00\n"
+    assert o.stderr == ""
+}
+
+test "next starts from now and lists 5 by default" {
+    let o = cron_cli(["next", "@daily"])?
+    assert o.stdout.lines().len() == 5
+    assert o.stdout.starts_with("2026-12-27T00:00:00\n")
+}
+
+test "next json" {
+    let o = cron_cli(["next", "@weekly", "--count", "2", "--json"])?
+    assert o.code == 0
+    assert o.stdout == "{\"expression\":\"@weekly\",\"fields\":\"0 0 * * 0\",\"from\":\"2026-12-26T08:00:00\",\"runs\":[\"2026-12-27T00:00:00\",\"2027-01-03T00:00:00\"]}\n"
+}
+
+test "prev lists earlier runs, latest first" {
+    let o = cron_cli(["prev", "0 0 1 * *", "--from", "2026-12-26T08:00:00", "--count", "2"])?
+    assert o.code == 0
+    assert o.stdout == "2026-12-01T00:00:00\n2026-11-01T00:00:00\n"
+}
+
+test "validate shows the expansion and description" {
+    let o = cron_cli(["validate", "0 0 1 * *"])?
+    assert o.code == 0
+    assert o.stdout == "valid: 0 0 1 * *\nAt 00:00 on day 1 of the month\n"
+    let j = cron_cli(["validate", "@hourly", "--json"])?
+    assert j.stdout == "{\"valid\":true,\"expression\":\"@hourly\",\"fields\":\"0 * * * *\",\"has_seconds\":false,\"possible\":true,\"description\":\"Every hour\"}\n"
+    let never = cron_cli(["validate", "0 0 30 2 *"])?
+    assert never.code == 0
+    assert never.stdout.contains("note: it never runs")
+}
+
+test "describe prints plain English" {
+    assert cron_cli(["describe", "@daily"])?.stdout == "At 00:00\n"
+    assert cron_cli(["describe", "0 9 * * MON", "--json"])?.stdout == "{\"expression\":\"0 9 * * MON\",\"fields\":\"0 9 * * MON\",\"description\":\"At 09:00 on Monday\"}\n"
+}
+
+test "invalid expressions exit 1 and name the field" {
+    let o = cron_cli(["validate", "0 25 * * *"])?
+    assert o.code == 1
+    assert o.stdout == ""
+    assert o.stderr == "error: bad hour field \"25\": 25 is out of range 0-23\n"
+    let j = cron_cli(["validate", "0 25 * * *", "--json"])?
+    assert j.code == 1
+    assert j.stdout == "{\"valid\":false,\"error\":{\"code\":\"bad_field\",\"field\":\"hour\",\"message\":\"bad hour field \\\"25\\\": 25 is out of range 0-23\",\"input\":\"0 25 * * *\"}}\n"
+    assert cron_cli(["next", "* * * *"])?.code == 1
+    assert cron_cli(["describe", "@reboot"])?.code == 1
+    let d = cron_cli(["describe", "* * * * 9", "--json"])?
+    assert d.code == 1
+    assert d.stdout.starts_with("{\"error\":{\"code\":\"bad_field\",\"field\":\"day of week\",")
+}
+
+test "bad times exit 1" {
+    let o = cron_cli(["next", "@daily", "--from", "2026-02-30"])?
+    assert o.code == 1
+    assert o.stderr == "error: bad time \"2026-02-30\": the day must be from 1 to 28 in that month\n"
+    assert cron_cli(["prev", "@daily", "--from", "2026-12-26T09:00+01:00"])?.code == 1
+}
+
+test "no run found exits 1" {
+    let o = cron_cli(["next", "0 0 30 2 *", "--from", "2026-01-01"])?
+    assert o.code == 1
+    assert o.stderr == "error: \"0 0 30 2 *\" has no run within 400 years after 2026-01-01T00:00:00\n"
+    let j = cron_cli(["prev", "0 0 31 4 *", "--json"])?
+    assert j.code == 1
+    assert j.stdout.starts_with("{\"error\":{\"code\":\"no_runs\",")
+}
+
+/// Whether the command line is refused before running (`main` then exits 2 via `cli.report`).
+priv fn refused(args: Vec<str>) -> bool {
+    (try cli.parse<cron.tool.Cmd>(args)).is_err()
+}
+
+test "usage errors exit 2" {
+    assert cron_cli(["next", "@daily", "--count", "0"])?.code == 2
+    assert cron_cli(["next", "@daily", "--count", "1001"])?.code == 2
+    assert refused([])
+    assert refused(["frobnicate"])
+    assert refused(["next"])
+    assert refused(["next", "@daily", "--count", "x"])
+    assert !refused(["next", "@daily"])
+}
