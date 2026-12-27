@@ -1,0 +1,310 @@
+namespace cron
+
+priv fn month_name(v: u64) -> str {
+    let names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    names[v - 1].clone()
+}
+
+priv fn day_name(v: u64) -> str {
+    let names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    names[v % 7].clone()
+}
+
+priv fn two_digits(n: u64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+priv fn ordinal(n: u64) -> str {
+    let suffix = if n % 100 >= 11 && n % 100 <= 13 {
+        "th"
+    } else if n % 10 == 1 {
+        "st"
+    } else if n % 10 == 2 {
+        "nd"
+    } else if n % 10 == 3 {
+        "rd"
+    } else {
+        "th"
+    }
+    "$n$suffix"
+}
+
+/// `a`, `a and b`, `a, b and c`.
+priv fn and_list(items: Vec<str>) -> str {
+    if items.len() <= 1 {
+        return std.text.join(items, "")
+    }
+    "${std.text.join(items.slice(0, items.len() - 1), ", ")} and ${items[items.len() - 1]}"
+}
+
+priv fn or_list(items: Vec<str>) -> str {
+    if items.len() <= 1 {
+        return std.text.join(items, "")
+    }
+    "${std.text.join(items.slice(0, items.len() - 1), ", ")} or ${items[items.len() - 1]}"
+}
+
+/// The values when every part is one value, in the order written.
+priv fn singles(f: Field) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    for p in f.parts {
+        if p.first != p.last {
+            return .None
+        }
+        out.push(p.first)
+    }
+    .Some(out)
+}
+
+priv fn single(f: Field) -> Option<u64> {
+    if f.parts.len() == 1 && f.parts[0].first == f.parts[0].last {
+        .Some(f.parts[0].first)
+    } else {
+        .None
+    }
+}
+
+/// `*` on its own: every value.
+priv fn every(f: Field) -> bool {
+    f.parts.len() == 1 && f.parts[0].star && f.parts[0].step == 1
+}
+
+/// `*/n` on its own: the step, else 0.
+priv fn star_step(f: Field) -> u64 {
+    if f.parts.len() == 1 && f.parts[0].star && f.parts[0].step > 1 { f.parts[0].step } else { 0 }
+}
+
+priv fn plural(n: u64, unit: str) -> str {
+    if n == 1 { "$n $unit" } else { "$n ${unit}s" }
+}
+
+/// A phrase for a second, minute or hour field.
+priv fn unit_phrase(f: Field, unit: str) -> str {
+    if f.parts.len() == 1 {
+        let p = f.parts[0]
+        if p.star {
+            return if p.step == 1 { "every $unit" } else { "every ${p.step} ${unit}s" }
+        }
+        if p.first == p.last {
+            return "at $unit ${p.first}"
+        }
+        if p.step == 1 {
+            return "every $unit from ${p.first} through ${p.last}"
+        }
+        return "every ${p.step} ${unit}s from ${p.first} through ${p.last}"
+    }
+    if singles(f) is .Some(vs) {
+        let shown: Vec<str> = []
+        for v in vs {
+            shown.push("$v")
+        }
+        return "at ${unit}s ${and_list(shown)}"
+    }
+    "at ${unit}s ${f.text}"
+}
+
+priv fn clock(h: u64, m: u64, sec: u64, with_seconds: bool) -> str {
+    if with_seconds { "${two_digits(h)}:${two_digits(m)}:${two_digits(sec)}" } else { "${two_digits(h)}:${two_digits(m)}" }
+}
+
+priv fn time_phrase(s: Schedule) -> Vec<str> {
+    let zero_second = if single(s.second) is .Some(v) { v == 0 } else { false }
+    // Fixed times of day: "At 09:00" or "At 09:00 and 17:00".
+    if single(s.second) is .Some(sec) {
+        if single(s.minute) is .Some(m) {
+            if singles(s.hour) is .Some(hours) {
+                let times: Vec<str> = []
+                for h in hours {
+                    times.push(clock(h, m, sec, sec != 0))
+                }
+                return ["At ${and_list(times)}"]
+            }
+        }
+    }
+    let out: Vec<str> = []
+    // Minutes past every hour (or every nth hour).
+    if zero_second && (every(s.hour) || star_step(s.hour) > 0) {
+        if single(s.minute) is .Some(m) {
+            let n = star_step(s.hour)
+            if m == 0 {
+                return [if n == 0 { "Every hour" } else { "Every $n hours" }]
+            }
+            out.push("At ${plural(m, "minute")} past the hour")
+            if n > 0 {
+                out.push("every $n hours")
+            }
+            return out
+        }
+    }
+    if !zero_second {
+        let sec = single(s.second) ?? 60
+        if sec < 60 && every(s.minute) {
+            out.push("at ${plural(sec, "second")} past the minute")
+        } else {
+            out.push(unit_phrase(s.second, "second"))
+        }
+    }
+    if single(s.minute) is .Some(m) {
+        out.push("at ${plural(m, "minute")} past the hour")
+    } else if !(every(s.minute) && !zero_second) {
+        out.push(unit_phrase(s.minute, "minute"))
+    }
+    if every(s.hour) {
+        return out
+    }
+    if single(s.hour) is .Some(h) {
+        out.push("between ${two_digits(h)}:00 and ${two_digits(h)}:59")
+    } else if s.hour.parts.len() == 1 && s.hour.parts[0].step == 1 {
+        out.push("between ${two_digits(s.hour.parts[0].first)}:00 and ${two_digits(s.hour.parts[0].last)}:59")
+    } else if singles(s.hour) is .Some(hours) {
+        let shown: Vec<str> = []
+        for h in hours {
+            shown.push(two_digits(h))
+        }
+        out.push("during hours ${and_list(shown)}")
+    } else {
+        out.push(unit_phrase(s.hour, "hour"))
+    }
+    out
+}
+
+priv fn day_of_month_phrase(f: Field) -> str {
+    if single(f) is .Some(d) {
+        return "on day $d of the month"
+    }
+    if singles(f) is .Some(ds) {
+        let shown: Vec<str> = []
+        for d in ds {
+            shown.push("$d")
+        }
+        return "on days ${and_list(shown)} of the month"
+    }
+    if f.parts.len() == 1 {
+        let p = f.parts[0]
+        if p.star {
+            return "on every ${ordinal(p.step)} day of the month"
+        }
+        if p.step == 1 {
+            return "on days ${p.first} through ${p.last} of the month"
+        }
+        return "on every ${ordinal(p.step)} day from day ${p.first} through ${p.last} of the month"
+    }
+    "on days ${f.text} of the month"
+}
+
+/// Weekdays as a noun: "Monday", "Monday or Friday", "Monday through Friday".
+priv fn weekdays(f: Field) -> str {
+    if singles(f) is .Some(ds) {
+        let shown: Vec<str> = []
+        for d in ds {
+            shown.push(day_name(d))
+        }
+        return or_list(shown)
+    }
+    if f.parts.len() == 1 && !f.parts[0].star && f.parts[0].step == 1 {
+        return "${day_name(f.parts[0].first)} through ${day_name(f.parts[0].last)}"
+    }
+    let shown: Vec<str> = []
+    for d in f.values() {
+        shown.push(day_name(d))
+    }
+    or_list(shown)
+}
+
+priv fn day_of_week_phrase(f: Field) -> str {
+    if singles(f) is .Some(ds) {
+        let shown: Vec<str> = []
+        for d in ds {
+            shown.push(day_name(d))
+        }
+        return "on ${and_list(shown)}"
+    }
+    if f.parts.len() == 1 && !f.parts[0].star && f.parts[0].step == 1 {
+        return weekdays(f)
+    }
+    "on ${weekdays(f)}"
+}
+
+priv fn month_phrase(f: Field) -> str {
+    if singles(f) is .Some(ms) {
+        let shown: Vec<str> = []
+        for m in ms {
+            shown.push(month_name(m))
+        }
+        return "in ${and_list(shown)}"
+    }
+    if f.parts.len() == 1 {
+        let p = f.parts[0]
+        if p.star {
+            return "in every ${ordinal(p.step)} month"
+        }
+        if p.step == 1 {
+            return "${month_name(p.first)} through ${month_name(p.last)}"
+        }
+    }
+    let shown: Vec<str> = []
+    for m in f.values() {
+        shown.push(month_name(m))
+    }
+    "in ${and_list(shown)}"
+}
+
+priv fn day_phrases(s: Schedule) -> Vec<str> {
+    let out: Vec<str> = []
+    let dom = !every(s.day_of_month)
+    let dow = !every(s.day_of_week)
+    // "on January 1"
+    if !dow {
+        if single(s.day_of_month) is .Some(d) {
+            if single(s.month) is .Some(m) {
+                return ["on ${month_name(m)} $d"]
+            }
+        }
+    }
+    if dom && dow {
+        if s.day_of_month.star || s.day_of_week.star {
+            out.push("${day_of_month_phrase(s.day_of_month)} if it is ${weekdays(s.day_of_week)}")
+        } else {
+            out.push("${day_of_month_phrase(s.day_of_month)} or ${day_of_week_phrase(s.day_of_week)}")
+        }
+    } else if dom {
+        out.push(day_of_month_phrase(s.day_of_month))
+    } else if dow {
+        out.push(day_of_week_phrase(s.day_of_week))
+    }
+    if !every(s.month) {
+        out.push(month_phrase(s.month))
+    }
+    out
+}
+
+/// The schedule in plain English, such as `"At 09:00 on Monday"` or
+/// `"Every 15 minutes, between 09:00 and 17:59, Monday through Friday"`. Times are 24-hour.
+/// A schedule that never runs says so at the end.
+pub fn Schedule.describe(s: Schedule) -> str {
+    let pieces = time_phrase(s)
+    for p in day_phrases(s) {
+        pieces.push(p.clone())
+    }
+    let out = ""
+    for p in pieces {
+        if out.is_empty() {
+            // Capitalize the first phrase.
+            let c = p.byte(0)
+            if c >= 'a' && c <= 'z' {
+                out.push(std.text.from_utf8([c - 32]) ?? "")
+                out.push(p[1..])
+            } else {
+                out.push(p)
+            }
+        } else if p.starts_with("on ") || p.starts_with("in ") {
+            out.push(" $p")
+        } else {
+            out.push(", $p")
+        }
+    }
+    if !s.is_possible() {
+        out.push(" (never runs: no such date)")
+    }
+    out
+}
